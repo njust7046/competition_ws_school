@@ -1,0 +1,79 @@
+<launch>
+  <!--
+    无人机穿环任务 — 一键启动
+    ============================
+    启动流程：
+      1. MAVROS/PX4 连接飞控
+      2. USB 摄像头
+      3. 圆环检测器（black_pair 模式，颜色无关）
+      4. 起飞预热（OFFBOARD + 解锁 + 爬升，完成后自动退出）
+      5. 穿环控制器（SEARCH → ALIGN → PASS → DONE）
+
+    硬件要求：
+      - PX4/ArduPilot 飞控 + MAVROS
+      - USB 下视/前视摄像头（640x480 或更高）
+      - 深色边框圆环（任意颜色，直径可配）
+      - 不需要深度相机、不需要 ArUco、不需要 YOLO
+
+    首次飞行前：
+      1. 确认摄像头已标定（camera_info 话题包含正确的 K 矩阵）
+      2. 将 ring_diameter_m 设为实际圆环直径（米）
+      3. 确认 飞控串口（默认 /dev/ttyTHS0:921600）
+      4. 手持遥控器，随时准备切 Stabilize 接管
+  -->
+
+  <!-- ====== MAVROS/PX4 ====== -->
+  <include file="$(find mavros)/launch/px4.launch">
+    <arg name="fcu_url"      default="/dev/ttyTHS0:921600" />
+    <arg name="fcu_protocol" default="v2.0" />
+  </include>
+
+  <!-- ====== USB 摄像头 ====== -->
+  <include file="$(find usb_cam)/launch/usb_cam-test.launch">
+    <arg name="video_device" value="/dev/video0" />
+    <arg name="image_width"  value="640" />
+    <arg name="image_height" value="480" />
+  </include>
+
+  <!-- ====== 圆环检测（black_pair 模式，不依赖颜色） ====== -->
+  <arg name="ring_diameter_m" default="1.0" />
+  <include file="$(find ring_gate_perception)/launch/ring_gate_detector_usb.launch">
+    <arg name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+  </include>
+
+  <!-- ====== 起飞预热（完成后自动退出） ====== -->
+  <arg name="target_altitude" default="2.0" />
+  <node pkg="ring_gate_controller" type="takeoff_warmup.py"
+        name="takeoff_warmup" output="screen">
+    <param name="target_altitude" value="$(arg target_altitude)" />
+    <param name="altitude_tol"    value="0.3" />
+    <param name="takeoff_timeout" value="15.0" />
+  </node>
+
+  <!-- ====== 穿环控制器（起飞完成后启动） ====== -->
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py"
+        name="ring_gate_controller" output="screen">
+    <!-- 起飞已完成，不要 auto_offboard -->
+    <param name="enabled"         value="true" />
+    <param name="auto_offboard"   value="false" />
+    <param name="auto_arm"        value="false" />
+    <param name="gate_topic"      value="/ring_gate_detector/target" />
+
+    <!-- 对准和穿越参数 -->
+    <param name="min_confidence"          value="0.35" />
+    <param name="stable_frames"           value="5" />
+    <param name="align_pixel_tolerance_u" value="45" />
+    <param name="align_pixel_tolerance_v" value="45" />
+    <param name="pass_trigger_distance"   value="1.25" />
+    <param name="pass_duration"           value="4.0" />
+    <param name="pass_speed"              value="0.35" />
+    <param name="max_approach_speed"      value="0.30" />
+    <param name="max_lateral_speed"       value="0.25" />
+    <param name="max_vertical_speed"      value="0.20" />
+
+    <!-- 方向符号：飞行测试后如需翻转改为 -1.0 -->
+    <param name="lateral_sign"   value="1.0" />
+    <param name="vertical_sign"  value="1.0" />
+    <param name="forward_sign"   value="1.0" />
+  </node>
+</launch>

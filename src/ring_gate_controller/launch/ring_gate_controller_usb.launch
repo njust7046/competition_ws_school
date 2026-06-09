@@ -1,0 +1,54 @@
+<launch>
+  <!--
+    穿环控制器（USB 摄像头版）
+
+    使用方式：
+      先启动 takeoff_warmup.py 完成起飞
+      再启动本节点执行穿环
+
+    状态机：SEARCH → ALIGN → PASS → DONE
+  -->
+
+  <arg name="enabled"          default="false" />
+  <arg name="auto_offboard"    default="false" />
+  <arg name="auto_arm"         default="false" />
+  <arg name="gate_topic"       default="/ring_gate_detector/target" />
+
+  <!-- 控制参数 -->
+  <arg name="min_confidence"         default="0.35" />
+  <arg name="stable_frames"          default="5" />
+  <arg name="align_pixel_tolerance_u" default="45" />
+  <arg name="align_pixel_tolerance_v" default="45" />
+  <arg name="pass_trigger_distance"  default="1.25" />
+  <arg name="pass_duration"          default="4.0" />
+  <arg name="pass_speed"             default="0.35" />
+  <arg name="max_approach_speed"     default="0.30" />
+  <arg name="max_lateral_speed"      default="0.25" />
+  <arg name="max_vertical_speed"     default="0.20" />
+
+  <!-- 方向符号（飞行测试后调整: 1.0 或 -1.0） -->
+  <arg name="lateral_sign"   default="1.0" />
+  <arg name="vertical_sign"  default="1.0" />
+  <arg name="forward_sign"   default="1.0" />
+
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py"
+        name="ring_gate_controller" output="screen">
+    <param name="enabled"          value="$(arg enabled)" />
+    <param name="auto_offboard"    value="$(arg auto_offboard)" />
+    <param name="auto_arm"         value="$(arg auto_arm)" />
+    <param name="gate_topic"       value="$(arg gate_topic)" />
+    <param name="min_confidence"         value="$(arg min_confidence)" />
+    <param name="stable_frames"          value="$(arg stable_frames)" />
+    <param name="align_pixel_tolerance_u" value="$(arg align_pixel_tolerance_u)" />
+    <param name="align_pixel_tolerance_v" value="$(arg align_pixel_tolerance_v)" />
+    <param name="pass_trigger_distance"  value="$(arg pass_trigger_distance)" />
+    <param name="pass_duration"          value="$(arg pass_duration)" />
+    <param name="pass_speed"             value="$(arg pass_speed)" />
+    <param name="max_approach_speed"     value="$(arg max_approach_speed)" />
+    <param name="max_lateral_speed"      value="$(arg max_lateral_speed)" />
+    <param name="max_vertical_speed"     value="$(arg max_vertical_speed)" />
+    <param name="lateral_sign"   value="$(arg lateral_sign)" />
+    <param name="vertical_sign"  value="$(arg vertical_sign)" />
+    <param name="forward_sign"   value="$(arg forward_sign)" />
+  </node>
+</launch>

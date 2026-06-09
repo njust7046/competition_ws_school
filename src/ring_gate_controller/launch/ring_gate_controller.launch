@@ -1,0 +1,27 @@
+<launch>
+  <arg name="enabled" default="false" />
+  <arg name="gate_topic" default="/ring_gate_detector/target" />
+  <arg name="auto_offboard" default="false" />
+  <arg name="auto_arm" default="false" />
+  <arg name="lateral_sign" default="1.0" />
+  <arg name="vertical_sign" default="1.0" />
+  <arg name="forward_sign" default="1.0" />
+
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py" name="ring_gate_controller" output="screen">
+    <param name="enabled" value="$(arg enabled)" />
+    <param name="gate_topic" value="$(arg gate_topic)" />
+    <param name="auto_offboard" value="$(arg auto_offboard)" />
+    <param name="auto_arm" value="$(arg auto_arm)" />
+    <param name="lateral_sign" value="$(arg lateral_sign)" />
+    <param name="vertical_sign" value="$(arg vertical_sign)" />
+    <param name="forward_sign" value="$(arg forward_sign)" />
+    <param name="min_confidence" value="0.35" />
+    <param name="stable_frames" value="5" />
+    <param name="pass_trigger_distance" value="1.25" />
+    <param name="pass_duration" value="4.0" />
+    <param name="pass_speed" value="0.35" />
+    <param name="max_approach_speed" value="0.30" />
+    <param name="max_lateral_speed" value="0.25" />
+    <param name="max_vertical_speed" value="0.20" />
+  </node>
+</launch>

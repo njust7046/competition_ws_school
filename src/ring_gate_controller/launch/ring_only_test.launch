@@ -1,0 +1,156 @@
+<launch>
+  <!--
+    单独穿圈测试：
+      1. 先单独启动硬件定位链路：
+           roslaunch ring_gate_controller hardware_bringup.launch
+      2. 再启动本 launch。
+
+    本 launch 负责：
+      - D435i
+      - 圆环检测
+      - ring_gate_controller（默认 disabled，由测试状态机启用）
+      - ring_only_test_manager（起飞 -> 穿圈 -> 悬停）
+
+    穿圈完成后不自动降落，会持续悬停等待遥控器接管。
+  -->
+
+  <arg name="target_altitude" default="1.5" /><!-- 起飞目标高度：相对启动时当前位置上升多少米，建议接近圆心高度 -->
+  <arg name="takeoff_delay" default="5.0" /><!-- 检测到 MAVROS 和 odom 后，等待多少秒再请求 OFFBOARD/解锁，这 5 秒是给你最后确认现场和遥控器状态的。 -->
+  <arg name="takeoff_timeout" default="20.0" /><!-- 起飞阶段最长等待时间，超时后进入 HOLD，不启用穿圈控制 -->
+  <arg name="ring_timeout" default="60.0" /><!-- 进入穿圈阶段后的最长尝试时间，超时后进入 HOLD -->
+  <arg name="setpoint_timeout" default="0.3" /><!-- 穿圈阶段若超过该时间没收到控制器 setpoint，则认为控制中断并 HOLD -->
+  <arg name="ring_diameter_m" default="1.0" /><!-- 圆环真实直径，单位 m；用于 YOLO 框尺寸估距 -->
+  <arg name="distance_scale" default="1.34" /><!-- 距离修正系数：distance = scale * fx * ring_diameter / bbox长边像素 -->
+  <arg name="conf_threshold" default="0.6" /><!-- YOLO 检测置信度阈值 -->
+  <arg name="select_strategy" default="max_conf" /><!-- 多个检测框时的选择策略：max_conf 选最高置信度，max_area 选最大面积 -->
+  <arg name="min_stable_frames" default="5" /><!-- YOLO 检测器连续稳定多少帧后才发布 detected=true -->
+  <arg name="max_center_jump_px" default="80.0" /><!-- 连续帧中心点最大允许跳变，超过则重新计稳定帧 -->
+  <arg name="bbox_min_major_px" default="60.0" /><!-- 过滤过小误检框：bbox 长边小于该像素值则忽略 -->
+  <arg name="bbox_max_major_px" default="550.0" /><!-- 过滤过大误检框：bbox 长边大于该像素值则忽略 -->
+  <arg name="bbox_min_area_ratio" default="0.1" /><!-- 过滤过小误检框：bbox 面积占图像比例下限 -->
+  <arg name="bbox_max_area_ratio" default="0.9" /><!-- 过滤过大误检框：bbox 面积占图像比例上限 -->
+  <arg name="bbox_max_aspect_ratio" default="1.7" /><!-- 过滤过扁/过长误检框：bbox 长短边比例上限 -->
+
+  <arg name="d435_color_topic" default="/d435/color/image_raw" /><!-- D435i 彩色图像话题 -->
+  <arg name="d435_depth_topic" default="/d435/aligned_depth_to_color/image_raw" /><!-- D435i 对齐到彩色图的深度话题，当前默认 use_depth=false 时不会实际用于估距 -->
+  <arg name="d435_camera_info" default="/d435/color/camera_info" /><!-- D435i 彩色相机内参话题 -->
+
+  <arg name="pass_trigger_distance" default="2.0" /><!-- 距离小于该值且圆心居中时，从视觉对准切到直线穿越；靠近后丢识别就调大 -->
+  <arg name="pass_duration" default="7.5" /><!-- 进入 PASS 后直线前飞的持续时间；穿过后停得太近就调大 -->
+  <arg name="pass_speed" default="0.35" /><!-- PASS 阶段直线前飞速度，单位 m/s -->
+  <arg name="lateral_sign" default="-1.0" /><!-- 左右修正方向；圈在右边但飞机向左时改成 -1.0 -->
+  <arg name="vertical_sign" default="-1.0" /><!-- 上下修正方向；圈在上方但飞机向下时改成 -1.0 -->
+  <arg name="forward_sign" default="1.0" /><!-- 前进方向；进入 ALIGN/PASS 后后退时改成 -1.0 -->
+
+  <!-- 对齐点：先飞到圈正前方再穿圈。默认关闭，不影响原有流程 -->
+  <!-- align_mode=absolute: 当次采点当次用。手动遥控飞到圈正前方悬停，echo odom，
+       把 position 的 x/y/z 填 align_x/y/z，orientation 的 z/w 填 align_quat_z/w。
+       align_mode=relative: 提前一天测、第二天复用。填相对起飞点的偏移 align_dx/dy/dz/dyaw_deg；
+       要求第二天在同一起飞点（位置+朝向一致，地面做标记）起飞。 -->
+  <arg name="use_align_point" default="false" /><!-- true=起飞后先飞到对齐点再穿圈；false=起飞后直接视觉穿圈 -->
+  <arg name="align_mode" default="relative" /><!-- absolute=世界系绝对坐标；relative=相对起飞点偏移 -->
+  <arg name="align_x" default="0.0" /><!-- [absolute] 对齐点位置 x（地图系，m），来自 odom position.x -->
+  <arg name="align_y" default="0.0" /><!-- [absolute] 对齐点位置 y -->
+  <arg name="align_z" default="0.0" /><!-- [absolute] 对齐点位置 z -->
+  <arg name="align_quat_z" default="0.0" /><!-- [absolute] 对齐点朝向四元数 z，来自 odom orientation.z -->
+  <arg name="align_quat_w" default="1.0" /><!-- [absolute] 对齐点朝向四元数 w，来自 odom orientation.w -->
+  <arg name="align_dx" default="1.666137456893921" /><!-- [relative] 相对起飞点机头前方多少 m（前正后负）-->
+  <arg name="align_dy" default="-0.9729648232460022" /><!-- [relative] 相对起飞点左右多少 m（左正右负，ENU/机体）-->
+  <arg name="align_dz" default="1.2262990474700928" /><!-- [relative] 相对起飞点升高多少 m -->
+  <arg name="align_dyaw_deg" default="87" /><!-- [relative] 相对起飞朝向转多少度 -->
+  <arg name="align_pos_tol" default="0.3" /><!-- 到达对齐点的位置容差，单位 m -->
+  <arg name="align_yaw_tol_deg" default="5.0" /><!-- 到达对齐点的偏航容差，单位度 -->
+  <arg name="align_settle" default="2.0" /><!-- 到位后稳定多少秒再开始视觉穿圈 -->
+  <arg name="align_timeout" default="30.0" /><!-- 飞往对齐点最长时间，超时进入 HOLD -->
+
+  <!-- 穿圈后飞到降落点再 AUTO.LAND 降落。默认关闭，关闭时穿圈后 HOLD 等遥控接管 -->
+  <!-- land_mode 同 align_mode：absolute 填世界系 x/y/z；relative 填相对起飞点 dx/dy/dz -->
+  <arg name="auto_land" default="true" /><!-- true=穿圈后飞到降落点自动降落；false=穿圈后 HOLD 等接管 -->
+  <arg name="land_mode" default="relative" /><!-- absolute=世界系绝对坐标；relative=相对起飞点偏移 -->
+  <arg name="land_x" default="0.0" /><!-- [absolute] 降落点位置 x（地图系，m），来自 odom position.x -->
+  <arg name="land_y" default="0.0" /><!-- [absolute] 降落点位置 y -->
+  <arg name="land_z" default="1.5" /><!-- [absolute] 飞往降落点时的悬停高度（m），到位后再 AUTO.LAND 下降 -->
+  <arg name="land_dx" default="3.0" /><!-- [relative] 相对起飞点机头前方多少 m -->
+  <arg name="land_dy" default="-0.11280795931816101" /><!-- [relative] 相对起飞点左右多少 m -->
+  <arg name="land_dz" default="1.197060227394104" /><!-- [relative] 相对起飞点高度差 m（悬停高度 = 起飞高度 + dz）-->
+  <arg name="land_pos_tol" default="0.15" /><!-- 到达降落点的位置容差，单位 m -->
+  <arg name="land_settle" default="2.0" /><!-- 到降落点后稳定多少秒再切 AUTO.LAND -->
+  <arg name="land_timeout" default="30.0" /><!-- 飞往降落点最长时间，超时也强制切 AUTO.LAND -->
+
+  <!-- D435i camera -->
+  <!-- Ring detector -->
+  <include file="$(find ring_gate_perception)/launch/yolo_ring_detector.launch">
+    <arg name="color_topic" value="$(arg d435_color_topic)" />
+    <arg name="depth_topic" value="$(arg d435_depth_topic)" />
+    <arg name="camera_info_topic" value="$(arg d435_camera_info)" />
+    <arg name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+    <arg name="distance_scale" value="$(arg distance_scale)" />
+    <arg name="conf_threshold" value="$(arg conf_threshold)" />
+    <arg name="select_strategy" value="$(arg select_strategy)" />
+    <arg name="min_stable_frames" value="$(arg min_stable_frames)" />
+    <arg name="max_center_jump_px" value="$(arg max_center_jump_px)" />
+    <arg name="bbox_min_major_px" value="$(arg bbox_min_major_px)" />
+    <arg name="bbox_max_major_px" value="$(arg bbox_max_major_px)" />
+    <arg name="bbox_min_area_ratio" value="$(arg bbox_min_area_ratio)" />
+    <arg name="bbox_max_area_ratio" value="$(arg bbox_max_area_ratio)" />
+    <arg name="bbox_max_aspect_ratio" value="$(arg bbox_max_aspect_ratio)" />
+  </include>
+
+  <!-- Ring controller; test manager enables it after takeoff. -->
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py"
+        name="ring_gate_controller" output="screen">
+    <param name="enabled" value="false" />
+    <param name="auto_offboard" value="false" />
+    <param name="auto_arm" value="false" />
+    <param name="gate_topic" value="/ring_gate_detector/target" />
+    <param name="min_confidence" value="0.35" />
+    <param name="stable_frames" value="5" />
+    <param name="align_pixel_tolerance_u" value="20" />
+    <param name="align_pixel_tolerance_v" value="20" /><!-- 圆心像素离图像中心 ±45px 以内就算对准(centered=True),不需要正好压在中心点上。u 是左右,v 是上下。 -->
+    <param name="pass_trigger_distance" value="$(arg pass_trigger_distance)" />
+    <param name="min_valid_distance" value="0.2" />
+    <param name="pass_duration" value="$(arg pass_duration)" />
+    <param name="pass_speed" value="$(arg pass_speed)" />
+    <param name="max_approach_speed" value="0.25" /><!-- 对准阶段最大向前速度，默认 0.30m/s。 -->
+    <param name="max_lateral_speed" value="0.1" /><!-- 左右微调速度,用于让圈回到画面左右中心。 -->
+    <param name="max_vertical_speed" value="0.1" /><!-- 上下微调速度,用于让圈回到画面上下中心。 -->
+    <param name="lateral_sign" value="$(arg lateral_sign)" />
+    <param name="vertical_sign" value="$(arg vertical_sign)" />
+    <param name="forward_sign" value="$(arg forward_sign)" />
+  </node>
+
+  <node pkg="ring_gate_controller" type="ring_only_test_manager.py"
+        name="ring_only_test_manager" output="screen" required="true">
+    <param name="target_altitude" value="$(arg target_altitude)" />
+    <param name="takeoff_delay" value="$(arg takeoff_delay)" />
+    <param name="takeoff_timeout" value="$(arg takeoff_timeout)" />
+    <param name="ring_timeout" value="$(arg ring_timeout)" />
+    <param name="setpoint_timeout" value="$(arg setpoint_timeout)" />
+    <param name="use_align_point" value="$(arg use_align_point)" />
+    <param name="align_mode" value="$(arg align_mode)" />
+    <param name="align_x" value="$(arg align_x)" />
+    <param name="align_y" value="$(arg align_y)" />
+    <param name="align_z" value="$(arg align_z)" />
+    <param name="align_quat_z" value="$(arg align_quat_z)" />
+    <param name="align_quat_w" value="$(arg align_quat_w)" />
+    <param name="align_dx" value="$(arg align_dx)" />
+    <param name="align_dy" value="$(arg align_dy)" />
+    <param name="align_dz" value="$(arg align_dz)" />
+    <param name="align_dyaw_deg" value="$(arg align_dyaw_deg)" />
+    <param name="align_pos_tol" value="$(arg align_pos_tol)" />
+    <param name="align_yaw_tol_deg" value="$(arg align_yaw_tol_deg)" />
+    <param name="align_settle" value="$(arg align_settle)" />
+    <param name="align_timeout" value="$(arg align_timeout)" />
+    <param name="auto_land" value="$(arg auto_land)" />
+    <param name="land_mode" value="$(arg land_mode)" />
+    <param name="land_x" value="$(arg land_x)" />
+    <param name="land_y" value="$(arg land_y)" />
+    <param name="land_z" value="$(arg land_z)" />
+    <param name="land_dx" value="$(arg land_dx)" />
+    <param name="land_dy" value="$(arg land_dy)" />
+    <param name="land_dz" value="$(arg land_dz)" />
+    <param name="land_pos_tol" value="$(arg land_pos_tol)" />
+    <param name="land_settle" value="$(arg land_settle)" />
+    <param name="land_timeout" value="$(arg land_timeout)" />
+  </node>
+</launch>

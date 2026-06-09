@@ -1,0 +1,59 @@
+<launch>
+  <arg name="color_topic" default="/d435/color/image_raw" /><!-- D435i 彩色图像话题，YOLO 使用这路图像做检测 -->
+  <arg name="depth_topic" default="/d435/aligned_depth_to_color/image_raw" /><!-- D435i 对齐到彩色图的深度话题；仅 use_depth=true 时用于辅助估距 -->
+  <arg name="camera_info_topic" default="/d435/color/camera_info" /><!-- 彩色相机内参话题，用于读取 fx/fy/cx/cy 并计算距离和相机坐标 -->
+  <arg name="weights_path" default="$(find ring_gate_perception)/../../best.pt" /><!-- YOLO 权重文件路径；替换权重后需要重启本节点才会生效 -->
+  <arg name="device" default="cuda:0" /><!-- YOLO 推理设备；Jetson 上优先 cuda:0，CUDA 不可用时脚本会回退 CPU -->
+  <arg name="ring_diameter_m" default="1.0" /><!-- 圆环真实直径，单位 m；用于根据 bbox 像素尺寸估距 -->
+  <arg name="distance_scale" default="1.34" /><!-- 距离修正系数：distance = scale * fx * ring_diameter / bbox长边像素 -->
+  <arg name="use_depth" default="false" /><!-- 是否使用 D435 深度修正距离；false 时只用 bbox 尺寸估距 -->
+  <arg name="conf_threshold" default="0.6" /><!-- YOLO 置信度阈值，低于该值的框不会进入后续处理 -->
+  <arg name="iou_threshold" default="0.45" /><!-- YOLO NMS 的 IoU 阈值；越低越容易抑制重叠框 -->
+  <arg name="imgsz" default="640" /><!-- YOLO 推理输入尺寸；越大越可能提升小目标效果但更慢 -->
+  <arg name="target_class_id" default="0" /><!-- 只检测指定类别 ID；当前圆环类别为 0 -->
+  <arg name="select_strategy" default="max_conf" /><!-- 多个候选框时的选择策略：max_conf 选最高置信度，max_area 选最大面积 -->
+  <arg name="depth_max_age" default="0.2" /><!-- use_depth=true 时允许使用的深度图最大延迟，单位 s -->
+  <arg name="depth_min_samples" default="30" /><!-- use_depth=true 时深度有效样本数下限，低于该值不用深度结果 -->
+  <arg name="depth_min_m" default="0.25" /><!-- use_depth=true 时有效深度最小值，单位 m -->
+  <arg name="depth_max_m" default="8.0" /><!-- use_depth=true 时有效深度最大值，单位 m -->
+  <arg name="depth_outlier_band" default="0.08" /><!-- use_depth=true 时深度中值滤波的离群带宽，单位 m -->
+  <arg name="depth_max_diff_ratio" default="0.40" /><!-- use_depth=true 时深度距离和 bbox 估距最大允许相对差异，超过则不用深度 -->
+  <arg name="min_stable_frames" default="5" /><!-- 连续稳定多少帧后才发布 detected=true，用于过滤瞬时误检 -->
+  <arg name="max_center_jump_px" default="80.0" /><!-- 连续帧中心点最大允许跳变，超过则重新累计稳定帧 -->
+  <arg name="bbox_min_major_px" default="60.0" /><!-- 过滤过小误检框：bbox 长边小于该像素值则忽略 -->
+  <arg name="bbox_max_major_px" default="550.0" /><!-- 过滤过大误检框：bbox 长边大于该像素值则忽略 -->
+  <arg name="bbox_min_area_ratio" default="0.1" /><!-- 过滤过小误检框：bbox 面积占整张图比例下限 -->
+  <arg name="bbox_max_area_ratio" default="0.9" /><!-- 过滤过大误检框：bbox 面积占整张图比例上限 -->
+  <arg name="bbox_max_aspect_ratio" default="1.7" /><!-- 过滤过扁/过长误检框：bbox 长短边比例上限 -->
+  <arg name="publish_debug" default="true" /><!-- 是否发布 /ring_gate_detector/debug_image，显示 bbox、中心点、距离等调试信息 -->
+
+  <node pkg="ring_gate_perception" type="yolo_ring_detector.py" name="ring_gate_detector" output="screen">
+    <param name="color_topic" value="$(arg color_topic)" />
+    <param name="depth_topic" value="$(arg depth_topic)" />
+    <param name="camera_info_topic" value="$(arg camera_info_topic)" />
+    <param name="weights_path" value="$(arg weights_path)" />
+    <param name="device" value="$(arg device)" />
+    <param name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+    <param name="distance_scale" value="$(arg distance_scale)" />
+    <param name="use_depth" value="$(arg use_depth)" />
+    <param name="conf_threshold" value="$(arg conf_threshold)" />
+    <param name="iou_threshold" value="$(arg iou_threshold)" />
+    <param name="imgsz" value="$(arg imgsz)" />
+    <param name="target_class_id" value="$(arg target_class_id)" />
+    <param name="select_strategy" value="$(arg select_strategy)" />
+    <param name="depth_max_age" value="$(arg depth_max_age)" />
+    <param name="depth_min_samples" value="$(arg depth_min_samples)" />
+    <param name="depth_min_m" value="$(arg depth_min_m)" />
+    <param name="depth_max_m" value="$(arg depth_max_m)" />
+    <param name="depth_outlier_band" value="$(arg depth_outlier_band)" />
+    <param name="depth_max_diff_ratio" value="$(arg depth_max_diff_ratio)" />
+    <param name="min_stable_frames" value="$(arg min_stable_frames)" />
+    <param name="max_center_jump_px" value="$(arg max_center_jump_px)" />
+    <param name="bbox_min_major_px" value="$(arg bbox_min_major_px)" />
+    <param name="bbox_max_major_px" value="$(arg bbox_max_major_px)" />
+    <param name="bbox_min_area_ratio" value="$(arg bbox_min_area_ratio)" />
+    <param name="bbox_max_area_ratio" value="$(arg bbox_max_area_ratio)" />
+    <param name="bbox_max_aspect_ratio" value="$(arg bbox_max_aspect_ratio)" />
+    <param name="publish_debug" value="$(arg publish_debug)" />
+  </node>
+</launch>

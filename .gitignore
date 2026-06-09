@@ -1,0 +1,31 @@
+# --- catkin / ROS build artifacts ---
+build/
+devel/
+logs/
+install/
+.catkin_workspace
+
+# --- model weights (large binaries; track with Git LFS if needed) ---
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# --- python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+
+# --- runtime / logs ---
+*.log
+*.csv
+/tmp/
+
+# --- editor / OS ---
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

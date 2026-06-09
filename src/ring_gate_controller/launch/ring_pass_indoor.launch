@@ -1,0 +1,76 @@
+<launch>
+  <!--
+    室内穿环 — 完整启动（Mid360 + FAST-LIO 定位）
+    ==============================================
+
+    硬件要求：
+      - Livox Mid360 激光雷达
+      - PX4 飞控 + MAVROS
+      - 前视 USB 摄像头
+      - 机载计算机（Jetson/N100/x86）
+
+    定位链路：
+      Mid360 → livox_ros_driver2 → FAST-LIO → lidar_bridge → MAVROS → PX4 EKF2
+      (此链路输出替代 GPS，作为飞控水平位置参考)
+
+    启动流程：
+      1. MAVROS/PX4
+      2. Mid360 LiDAR 驱动
+      3. FAST-LIO 激光里程计
+      4. lidar_bridge 定位桥接
+      5. USB 摄像头
+      6. 圆环检测器
+      7. 起飞预热
+      8. 穿环控制器
+  -->
+
+  <!-- ====== MAVROS/PX4 ====== -->
+  <include file="$(find mavros)/launch/px4.launch">
+    <arg name="fcu_url"      default="/dev/ttyTHS0:921600" />
+    <arg name="fcu_protocol" default="v2.0" />
+  </include>
+
+  <!-- ====== Livox Mid360 LiDAR 驱动 ====== -->
+  <include file="$(find livox_ros_driver2)/launch/msg_MID360.launch" />
+
+  <!-- ====== FAST-LIO 激光里程计 ====== -->
+  <include file="$(find fast_lio)/launch/mapping_mid360.launch">
+    <arg name="rviz" default="false" />
+  </include>
+
+  <!-- ====== 定位桥接（FAST-LIO → MAVROS vision_pose） ====== -->
+  <node pkg="ring_gate_controller" type="lidar_bridge.py"
+        name="lidar_bridge" output="screen">
+    <param name="odom_topic" value="/Odometry" />
+  </node>
+
+  <!-- ====== USB 摄像头 ====== -->
+  <include file="$(find usb_cam)/launch/usb_cam-test.launch">
+    <arg name="video_device" value="/dev/video0" />
+    <arg name="image_width"  value="640" />
+    <arg name="image_height" value="480" />
+  </include>
+
+  <!-- ====== 圆环检测 ====== -->
+  <arg name="ring_diameter_m" default="0.8" />
+  <include file="$(find ring_gate_perception)/launch/ring_gate_detector_usb.launch">
+    <arg name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+  </include>
+
+  <!-- ====== 起飞预热 ====== -->
+  <arg name="target_altitude" default="2.0" />
+  <node pkg="ring_gate_controller" type="takeoff_warmup.py"
+        name="takeoff_warmup" output="screen">
+    <param name="target_altitude" value="$(arg target_altitude)" />
+  </node>
+
+  <!-- ====== 穿环控制器 ====== -->
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py"
+        name="ring_gate_controller" output="screen">
+    <param name="enabled"         value="true" />
+    <param name="auto_offboard"   value="false" />
+    <param name="auto_arm"        value="false" />
+    <param name="min_confidence"  value="0.35" />
+    <param name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+  </node>
+</launch>

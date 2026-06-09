@@ -1,0 +1,26 @@
+<launch>
+  <arg name="enabled" default="false" />
+  <arg name="color_topic" default="/d435/color/image_raw" />
+  <arg name="depth_topic" default="/d435/aligned_depth_to_color/image_raw" />
+  <arg name="camera_info_topic" default="/d435/color/camera_info" />
+  <arg name="auto_offboard" default="false" />
+  <arg name="auto_arm" default="false" />
+  <arg name="lateral_sign" default="1.0" />
+  <arg name="vertical_sign" default="1.0" />
+  <arg name="forward_sign" default="1.0" />
+
+  <include file="$(find ring_gate_perception)/launch/ring_gate_detector.launch">
+    <arg name="color_topic" value="$(arg color_topic)" />
+    <arg name="depth_topic" value="$(arg depth_topic)" />
+    <arg name="camera_info_topic" value="$(arg camera_info_topic)" />
+  </include>
+
+  <include file="$(find ring_gate_controller)/launch/ring_gate_controller.launch">
+    <arg name="enabled" value="$(arg enabled)" />
+    <arg name="auto_offboard" value="$(arg auto_offboard)" />
+    <arg name="auto_arm" value="$(arg auto_arm)" />
+    <arg name="lateral_sign" value="$(arg lateral_sign)" />
+    <arg name="vertical_sign" value="$(arg vertical_sign)" />
+    <arg name="forward_sign" value="$(arg forward_sign)" />
+  </include>
+</launch>

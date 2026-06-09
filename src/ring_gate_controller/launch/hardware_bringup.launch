@@ -1,0 +1,32 @@
+<launch>
+  <!--
+    硬件与定位链路启动（机载电脑用）
+    ==============================
+
+    等价于依次启动：
+      roslaunch livox_ros_driver2 msg_MID360.launch
+      roslaunch fast_lio mapping_mid360.launch
+      roslaunch robot_bringup px4.launch
+      rosrun lidar_to_mavros lidar_to_mavros
+
+    该 launch 只负责 Mid360、FAST-LIO、MAVROS/PX4 和
+    FAST-LIO -> MAVROS vision_pose 桥接，不启动 D435i 和比赛任务。
+  -->
+
+  <arg name="fast_lio_rviz" default="false" />
+
+  <!-- Livox Mid360 -->
+  <include file="$(find livox_ros_driver2)/launch/msg_MID360.launch" />
+
+  <!-- FAST-LIO -->
+  <include file="$(find fast_lio)/launch/mapping_mid360.launch">
+    <arg name="rviz" value="$(arg fast_lio_rviz)" />
+  </include>
+
+  <!-- MAVROS / PX4 -->
+  <include file="$(find robot_bringup)/launch/px4.launch" />
+
+  <!-- FAST-LIO -> MAVROS vision_pose bridge -->
+  <node pkg="lidar_to_mavros" type="lidar_to_mavros"
+        name="lidar_to_mavros" output="screen" />
+</launch>

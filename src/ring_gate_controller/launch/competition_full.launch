@@ -1,0 +1,73 @@
+<launch>
+  <!--
+    Full competition launch for onboard use.
+
+    Start hardware/localization first:
+      roslaunch ring_gate_controller hardware_bringup.launch
+
+    Then launch this file. It starts the D435 camera and the national-style
+    mission core:
+      TAKEOFF -> OBSTACLE_AVOID(safe_landing) -> GOTO_ALIGN -> RING_PASS
+              -> GOTO_LAND -> AUTO.LAND
+
+    Required packages in the sourced ROS environment:
+      robot_bringup, realsense2_camera, safe_landing,
+      ring_gate_perception, ring_gate_controller
+  -->
+
+  <arg name="target_altitude" default="1.5" />
+  <arg name="takeoff_delay" default="5.0" />
+  <arg name="takeoff_timeout" default="20.0" />
+  <arg name="safe_timeout" default="60.0" />
+  <arg name="ring_timeout" default="60.0" />
+  <arg name="safe_config" default="$(find safe_landing)/config/safe_landing.yaml" />
+
+  <arg name="ring_diameter_m" default="1.0" />
+  <arg name="weights_path" default="$(find ring_gate_perception)/../../best.pt" />
+  <arg name="distance_scale" default="1.34" />
+  <arg name="conf_threshold" default="0.6" />
+
+  <arg name="use_align_point" default="false" />
+  <arg name="align_point_valid" default="false" />
+  <arg name="align_mode" default="relative" />
+  <arg name="align_dx" default="0.0" />
+  <arg name="align_dy" default="0.0" />
+  <arg name="align_dz" default="0.0" />
+  <arg name="align_dyaw_deg" default="0.0" />
+
+  <arg name="auto_land" default="false" />
+  <arg name="land_point_valid" default="false" />
+  <arg name="land_mode" default="relative" />
+  <arg name="land_dx" default="0.0" />
+  <arg name="land_dy" default="0.0" />
+  <arg name="land_dz" default="1.5" />
+
+  <!-- D435 camera -->
+  <include file="$(find robot_bringup)/launch/camera_d435.launch" />
+
+  <include file="$(find ring_gate_controller)/launch/competition_core.launch">
+    <arg name="target_altitude" value="$(arg target_altitude)" />
+    <arg name="takeoff_delay" value="$(arg takeoff_delay)" />
+    <arg name="takeoff_timeout" value="$(arg takeoff_timeout)" />
+    <arg name="safe_timeout" value="$(arg safe_timeout)" />
+    <arg name="ring_timeout" value="$(arg ring_timeout)" />
+    <arg name="safe_config" value="$(arg safe_config)" />
+    <arg name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+    <arg name="weights_path" value="$(arg weights_path)" />
+    <arg name="distance_scale" value="$(arg distance_scale)" />
+    <arg name="conf_threshold" value="$(arg conf_threshold)" />
+    <arg name="use_align_point" value="$(arg use_align_point)" />
+    <arg name="align_point_valid" value="$(arg align_point_valid)" />
+    <arg name="align_mode" value="$(arg align_mode)" />
+    <arg name="align_dx" value="$(arg align_dx)" />
+    <arg name="align_dy" value="$(arg align_dy)" />
+    <arg name="align_dz" value="$(arg align_dz)" />
+    <arg name="align_dyaw_deg" value="$(arg align_dyaw_deg)" />
+    <arg name="auto_land" value="$(arg auto_land)" />
+    <arg name="land_point_valid" value="$(arg land_point_valid)" />
+    <arg name="land_mode" value="$(arg land_mode)" />
+    <arg name="land_dx" value="$(arg land_dx)" />
+    <arg name="land_dy" value="$(arg land_dy)" />
+    <arg name="land_dz" value="$(arg land_dz)" />
+  </include>
+</launch>

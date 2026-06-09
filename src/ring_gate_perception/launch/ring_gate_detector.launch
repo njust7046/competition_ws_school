@@ -1,0 +1,59 @@
+<launch>
+  <arg name="color_topic" default="/d435/color/image_raw" /><!-- D435i 彩色图像话题 -->
+  <arg name="depth_topic" default="/d435/aligned_depth_to_color/image_raw" /><!-- D435i 对齐到彩色图的深度话题；旧 OpenCV 检测器需要深度同步输入 -->
+  <arg name="camera_info_topic" default="/d435/color/camera_info" /><!-- D435i 彩色相机内参话题，用于像素点反投影和估算相机坐标 -->
+  <arg name="ring_diameter_m" default="1.0" /><!-- 圆环真实直径，单位 m；用于根据椭圆像素尺寸估距 -->
+  <arg name="detector_mode" default="edge" /><!-- 检测模式：edge 使用边缘/轮廓；black_pair 使用黑色内外边界配对 -->
+  <arg name="publish_debug" default="true" /><!-- 是否发布 /ring_gate_detector/debug_image 调试图像 -->
+  <arg name="black_gray_threshold" default="70" /><!-- black_pair 模式：灰度低于该值的像素视为黑色候选 -->
+  <arg name="black_v_threshold" default="80" /><!-- black_pair 模式：HSV 的 V 亮度低于该值的像素视为黑色候选 -->
+  <arg name="min_boundary_coverage" default="0.22" /><!-- black_pair 模式：黑色边界覆盖率下限，越大越严格 -->
+  <arg name="min_pair_axis_ratio" default="1.12" /><!-- black_pair 模式：外/内椭圆轴长比例下限，低于该值认为不像圆环双边界 -->
+  <arg name="max_pair_axis_ratio" default="1.55" /><!-- black_pair 模式：外/内椭圆轴长比例上限，高于该值认为内外边界比例异常 -->
+  <arg name="expected_pair_axis_ratio" default="1.22" /><!-- black_pair 模式：期望外/内椭圆轴长比例，评分时越接近越好 -->
+  <arg name="pair_center_tolerance" default="0.12" /><!-- black_pair 模式：内外椭圆中心允许偏差，占外椭圆长轴比例 -->
+  <arg name="min_confidence" default="0.45" /><!-- 发布 detected=true 的最低检测置信度 -->
+  <arg name="min_stable_frames" default="4" /><!-- 连续稳定多少帧后才发布 detected=true，用于过滤瞬时误检 -->
+  <arg name="max_center_jump_px" default="80.0" /><!-- 连续帧中心点最大允许跳变，超过则重新累计稳定帧 -->
+  <arg name="max_axis_fraction" default="0.9" /><!-- 候选椭圆长轴占图像短边的最大比例，用于过滤过大的误检轮廓 -->
+  <arg name="enable_optical_flow" default="true" /><!-- 检测短暂丢失时是否用光流临时跟踪上一帧目标 -->
+  <arg name="track_detected_time" default="0.35" /><!-- 光流跟踪结果在完整检测丢失后多久内仍允许 detected=true，单位 s -->
+  <arg name="track_max_age" default="0.8" /><!-- 光流跟踪最长保留时间，超过后放弃跟踪，单位 s -->
+  <arg name="track_min_points" default="10" /><!-- 光流跟踪所需最少角点数量，低于该值认为跟踪失败 -->
+  <arg name="track_max_shift_px" default="120.0" /><!-- 光流跟踪中心最大允许位移，超过认为目标跳变 -->
+  <arg name="min_axis_px" default="140.0" /><!-- edge 模式：候选椭圆长轴最小像素值，太小的轮廓过滤 -->
+  <arg name="max_axis_ratio" default="1.4" /><!-- edge 模式：候选椭圆长短轴比例上限，越小越要求接近圆形 -->
+  <arg name="canny_low" default="50" /><!-- edge 模式：Canny 边缘检测低阈值 -->
+  <arg name="canny_high" default="140" /><!-- edge 模式：Canny 边缘检测高阈值 -->
+  <arg name="sync_slop" default="0.08" /><!-- 彩色图和深度图近似时间同步容差，单位 s -->
+
+  <node pkg="ring_gate_perception" type="ring_gate_detector.py" name="ring_gate_detector" output="screen">
+    <param name="color_topic" value="$(arg color_topic)" />
+    <param name="depth_topic" value="$(arg depth_topic)" />
+    <param name="camera_info_topic" value="$(arg camera_info_topic)" />
+    <param name="ring_diameter_m" value="$(arg ring_diameter_m)" />
+    <param name="detector_mode" value="$(arg detector_mode)" />
+    <param name="publish_debug" value="$(arg publish_debug)" />
+    <param name="black_gray_threshold" value="$(arg black_gray_threshold)" />
+    <param name="black_v_threshold" value="$(arg black_v_threshold)" />
+    <param name="min_boundary_coverage" value="$(arg min_boundary_coverage)" />
+    <param name="min_pair_axis_ratio" value="$(arg min_pair_axis_ratio)" />
+    <param name="max_pair_axis_ratio" value="$(arg max_pair_axis_ratio)" />
+    <param name="expected_pair_axis_ratio" value="$(arg expected_pair_axis_ratio)" />
+    <param name="pair_center_tolerance" value="$(arg pair_center_tolerance)" />
+    <param name="min_confidence" value="$(arg min_confidence)" />
+    <param name="min_stable_frames" value="$(arg min_stable_frames)" />
+    <param name="max_center_jump_px" value="$(arg max_center_jump_px)" />
+    <param name="max_axis_fraction" value="$(arg max_axis_fraction)" />
+    <param name="enable_optical_flow" value="$(arg enable_optical_flow)" />
+    <param name="track_detected_time" value="$(arg track_detected_time)" />
+    <param name="track_max_age" value="$(arg track_max_age)" />
+    <param name="track_min_points" value="$(arg track_min_points)" />
+    <param name="track_max_shift_px" value="$(arg track_max_shift_px)" />
+    <param name="min_axis_px" value="$(arg min_axis_px)" />
+    <param name="max_axis_ratio" value="$(arg max_axis_ratio)" />
+    <param name="canny_low" value="$(arg canny_low)" />
+    <param name="canny_high" value="$(arg canny_high)" />
+    <param name="sync_slop" value="$(arg sync_slop)" />
+  </node>
+</launch>

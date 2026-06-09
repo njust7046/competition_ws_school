@@ -1,0 +1,15 @@
+<launch>
+  <!--
+    D435i 圆环检测可视化测试
+    启动: roslaunch ring_gate_perception ring_test_viz.launch
+    效果: RViz 显示原始图像 / 黑色区域 / 检测结果
+  -->
+
+  <!-- D435i 抓帧 + 检测节点 -->
+  <node pkg="ring_gate_perception" type="ring_test_viz.py"
+        name="ring_test_viz" output="screen" />
+
+  <!-- RViz 可视化 -->
+  <node pkg="rviz" type="rviz" name="rviz"
+        args="-d $(find ring_gate_perception)/config/ring_test.rviz" />
+</launch>

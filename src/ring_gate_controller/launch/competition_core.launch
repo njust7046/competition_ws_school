@@ -1,0 +1,196 @@
+<launch>
+  <!--
+    国赛式任务核心启动文件。
+
+    硬件启动仍然放在外部完成:
+      - PX4 + MAVROS
+      - FAST-LIO / 本地里程计
+      - Livox/Mid360 点云，默认发布到 /cloud_registered
+      - D435 彩色/深度/camera_info 话题
+
+    本启动文件只启动任务级模块:
+      1. safe_landing_node: 避障巡航子模块
+      2. yolo_ring_detector: 圆环检测
+      3. ring_gate_controller: 视觉穿圈子模块
+      4. mission_manager: 唯一高层状态机，负责起飞、使能子模块、降落
+
+    运行流程:
+      起飞 -> 避障巡航 -> 前往穿圈对齐点 -> 视觉穿圈 -> 前往降落点 -> 降落
+  -->
+
+  <!-- ===================== 总控 / 起飞参数 ===================== -->
+  <arg name="target_altitude" default="1.0" /><!-- 起飞和巡航目标高度，单位 m；相对起飞点高度。 -->
+  <arg name="takeoff_delay" default="5.0" /><!-- 起飞前等待时间，单位 s；给遥控器/传感器/日志准备时间。 -->
+  <arg name="takeoff_timeout" default="20.0" /><!-- 起飞到目标高度的最长等待时间，超时进入故障处理。 -->
+  <arg name="safe_timeout" default="60.0" /><!-- 避障巡航阶段最长时间，超过则认为 safe_landing 子模块超时。 -->
+  <arg name="ring_timeout" default="60.0" /><!-- 视觉穿圈阶段最长时间，超过则由 mission_manager 接管后续流程。 -->
+  <arg name="setpoint_timeout" default="0.3" /><!-- 任务切换时允许的设定点空窗上限；过大可能掉出 OFFBOARD，过小容易误判。 -->
+  <arg name="use_safe_avoidance" default="true" /><!-- 设为 true 表示先执行 safe_landing 避障巡航；设为 false 表示跳过避障，直接进入后续穿圈流程。 -->
+
+  <!-- 避障巡航参数文件；其中的航点由 safe_landing 读取。
+       在该架构下 safe_landing 是子模块，mission_manager 使能它后再等待完成/失败话题。 -->
+  <arg name="safe_config" default="$(find safe_landing)/config/safe_landing.yaml" /><!-- safe_landing.yaml 路径，主要配置避障航点、规划器和巡航速度。 -->
+
+  <!-- ===================== D435 / YOLO 圆环检测参数 ===================== -->
+  <arg name="d435_color_topic" default="/d435/color/image_raw" /><!-- D435 彩色图像话题，YOLO 使用这路图像检测圆环。 -->
+  <arg name="d435_depth_topic" default="/d435/aligned_depth_to_color/image_raw" /><!-- 对齐到彩色图的深度话题；仅检测器启用深度估距时使用。 -->
+  <arg name="d435_camera_info" default="/d435/color/camera_info" /><!-- 彩色相机内参话题，用于根据像素中心计算相机坐标。 -->
+  <arg name="ring_diameter_m" default="1.0" /><!-- 圆环真实直径，单位 m；边界框估距会用到，填错会导致距离整体偏差。 -->
+  <arg name="weights_path" default="$(find ring_gate_perception)/../../best.pt" /><!-- YOLO 权重路径；复制到新机后优先检查这个文件是否存在。 -->
+  <arg name="distance_scale" default="1.34" /><!-- 边界框估距修正系数；距离 = 修正系数 * fx * 圆环直径 / 边界框长边像素。 -->
+  <arg name="conf_threshold" default="0.6" /><!-- YOLO 置信度阈值；误检多就调高，漏检多就调低。 -->
+  <arg name="select_strategy" default="max_conf" /><!-- 多个框时的选择策略；max_conf 选最高置信度，max_area 选最大面积。 -->
+  <arg name="min_stable_frames" default="5" /><!-- 连续稳定检测多少帧后才输出 detected=true；越大越稳但响应越慢。 -->
+  <arg name="max_center_jump_px" default="80.0" /><!-- 相邻有效检测中心最大允许跳变像素；超过会重置稳定帧计数。 -->
+  <arg name="bbox_min_major_px" default="60.0" /><!-- 边界框长边最小像素，过滤远处小框或小误检。 -->
+  <arg name="bbox_max_major_px" default="550.0" /><!-- 边界框长边最大像素，过滤过近或异常大框。 -->
+  <arg name="bbox_min_area_ratio" default="0.1" /><!-- 边界框面积占整图比例下限；过大可能导致远距离圆环被过滤。 -->
+  <arg name="bbox_max_area_ratio" default="0.9" /><!-- 边界框面积占整图比例上限；过滤几乎占满画面的异常框。 -->
+  <arg name="bbox_max_aspect_ratio" default="1.7" /><!-- 边界框长宽比上限；过滤过扁或过长的误检框。 -->
+
+  <!-- ===================== 视觉穿圈控制参数 ===================== -->
+  <arg name="pass_trigger_distance" default="2.0" /><!-- 对准阶段距离小于该值且圆心居中时切入直线穿越；调大可更早直线穿越。 -->
+  <arg name="pass_duration" default="7.5" /><!-- 直线穿越阶段保持前飞的时间，单位 s；决定穿过圆环后的前飞距离。 -->
+  <arg name="pass_speed" default="0.35" /><!-- 直线穿越阶段前飞速度，单位 m/s；穿越距离约等于 pass_speed * pass_duration。 -->
+  <arg name="lateral_sign" default="-1.0" /><!-- 左右修正方向；如果圈在画面右侧但飞机反而向左偏，翻转该符号。 -->
+  <arg name="vertical_sign" default="-1.0" /><!-- 上下修正方向；如果圈在画面上方但飞机反而向下飞，翻转该符号。 -->
+  <arg name="forward_sign" default="1.0" /><!-- 前进方向；正常前置相机通常为 +1，若对准或直线穿越时后退则改为 -1。 -->
+
+  <!-- ===================== 可选: 穿圈前对齐点 =====================
+       use_align_point 设为 true 时，起飞/避障后先飞到对齐点，再启动视觉穿圈。
+       align_point_valid 是防呆开关：只有确认坐标已经测好并填入后才设为 true。 -->
+  <arg name="use_align_point" default="true" /><!-- 是否启用穿圈前对齐点；设为 false 表示跳过前往对齐点阶段，直接视觉搜索/穿圈。 -->
+  <arg name="align_point_valid" default="true" /><!-- 对齐点是否有效；防止默认 0 点被误用。 -->
+  <arg name="align_mode" default="relative" /><!-- 取值为 relative 表示相对起飞点偏移，适合跨天复用；取值为 absolute 表示当前 FAST-LIO 地图系绝对坐标。 -->
+  <arg name="align_x" default="0.0" /><!-- [绝对模式] 对齐点 x，来自 /mavros/local_position/odom。 -->
+  <arg name="align_y" default="0.0" /><!-- [绝对模式] 对齐点 y，来自 /mavros/local_position/odom。 -->
+  <arg name="align_z" default="0.0" /><!-- [绝对模式] 对齐点 z，来自 /mavros/local_position/odom。 -->
+  <arg name="align_quat_z" default="0.0" /><!-- [绝对模式] 对齐点朝向四元数 z，程序据此恢复偏航角。 -->
+  <arg name="align_quat_w" default="1.0" /><!-- [绝对模式] 对齐点朝向四元数 w，程序据此恢复偏航角。 -->
+  <arg name="align_dx" default="3.4" /><!-- [相对模式] 相对起飞点前后偏移，单位 m；机头前方为正。 -->
+  <arg name="align_dy" default="0.0" /><!-- [相对模式] 相对起飞点左右偏移，单位 m；按 mission_manager 中定义的起飞体坐标解释。 -->
+  <arg name="align_dz" default="1.3" /><!-- [相对模式] 相对起飞点高度偏移，单位 m。 -->
+  <arg name="align_dyaw_deg" default="0.0" /><!-- [相对模式] 相对起飞朝向的偏航角偏移，单位度。 -->
+  <arg name="align_pos_tol" default="0.15" /><!-- 到达对齐点的位置容差，单位 m；越小越准但越容易等待。 -->
+  <arg name="align_yaw_tol_deg" default="5.0" /><!-- 到达对齐点的偏航角容差，单位度。 -->
+  <arg name="align_settle" default="2.0" /><!-- 到达对齐点后稳定等待时间，单位 s；用于减小进入穿圈前的速度残留。 -->
+  <arg name="align_timeout" default="30.0" /><!-- 飞往对齐点的最长时间，超时进入故障/接管逻辑。 -->
+
+  <!-- ===================== 最终降落点 =====================
+       默认 auto_land 和 land_point_valid 都是 false，避免未测点时误降落。
+       如果只想穿圈后遥控接管，保持 auto_land 为 false。 -->
+  <arg name="auto_land" default="true" /><!-- 设为 true 表示穿圈后自动飞往降落点并切自动降落；设为 false 表示穿圈后悬停等待接管。 -->
+  <arg name="land_point_valid" default="true" /><!-- 降落点是否有效；防止默认 0 点被误用。 -->
+  <arg name="land_mode" default="relative" /><!-- 取值为 relative 表示相对起飞点偏移，适合固定场地；取值为 absolute 表示当前地图系绝对坐标。 -->
+  <arg name="land_x" default="0.0" /><!-- [绝对模式] 降落点 x，地图系坐标。 -->
+  <arg name="land_y" default="0.0" /><!-- [绝对模式] 降落点 y，地图系坐标。 -->
+  <arg name="land_z" default="1.5" /><!-- [绝对模式] 飞往降落点时保持的高度 z；到点后再切 PX4 自动降落模式。 -->
+  <arg name="land_dx" default="6.5" /><!-- [相对模式] 相对起飞点前后偏移，单位 m；机头前方为正。 -->
+  <arg name="land_dy" default="0.0" /><!-- [相对模式] 相对起飞点左右偏移，单位 m。 -->
+  <arg name="land_dz" default="1.2" /><!-- [相对模式] 相对起飞点高度偏移，单位 m；通常等于巡航/降落前悬停高度。 -->
+  <arg name="land_pos_tol" default="0.15" /><!-- 到达降落点的位置容差，单位 m。 -->
+  <arg name="land_settle" default="2.0" /><!-- 到达降落点后稳定等待时间，单位 s，然后切自动降落。 -->
+  <arg name="land_timeout" default="30.0" /><!-- 飞往降落点最长时间。 -->
+  <arg name="land_on_timeout" default="false" /><!-- 设为 true 表示去降落点超时也强制切 PX4 自动降落模式；设为 false 表示超时后悬停/故障，等待接管。 -->
+  
+  <!-- ===================== 避障巡航子模块 =====================
+       safe_landing_node 初始不执行任务，等待 mission_manager 设置 /safe_landing_node/enabled=true。
+       本任务里只使用它的巡航避障能力，完成后发布 /safe_landing_node/done。 -->
+  <include file="$(find safe_landing)/launch/safe_landing.launch">
+    <arg name="config" value="$(arg safe_config)" /><!-- 传给 safe_landing 的参数文件路径。 -->
+    <arg name="enabled" value="false" /><!-- 初始关闭，由 mission_manager 在避障阶段打开。 -->
+    <arg name="external_control" value="true" /><!-- 外部总控模式；OFFBOARD/起飞/降落由 mission_manager 统一管理。 -->
+    <arg name="cruise_only" value="true" /><!-- 只执行避障巡航，不执行 safe_landing 自带降落流程。 -->
+    <arg name="cruise_height" value="$(arg target_altitude)" /><!-- 避障巡航高度与总控起飞高度保持一致。 -->
+  </include>
+
+  <!-- ===================== 圆环检测节点 ===================== -->
+  <include file="$(find ring_gate_perception)/launch/yolo_ring_detector.launch">
+    <arg name="color_topic" value="$(arg d435_color_topic)" /><!-- 传入 D435 彩色图像话题。 -->
+    <arg name="depth_topic" value="$(arg d435_depth_topic)" /><!-- 传入 D435 对齐深度话题。 -->
+    <arg name="camera_info_topic" value="$(arg d435_camera_info)" /><!-- 传入彩色相机内参话题。 -->
+    <arg name="weights_path" value="$(arg weights_path)" /><!-- 传入 YOLO 权重路径。 -->
+    <arg name="ring_diameter_m" value="$(arg ring_diameter_m)" /><!-- 传入圆环真实直径，用于估距。 -->
+    <arg name="distance_scale" value="$(arg distance_scale)" /><!-- 传入距离修正系数。 -->
+    <arg name="conf_threshold" value="$(arg conf_threshold)" /><!-- 传入检测置信度阈值。 -->
+    <arg name="select_strategy" value="$(arg select_strategy)" /><!-- 传入多框选择策略。 -->
+    <arg name="min_stable_frames" value="$(arg min_stable_frames)" /><!-- 传入稳定帧数阈值。 -->
+    <arg name="max_center_jump_px" value="$(arg max_center_jump_px)" /><!-- 传入中心点跳变过滤阈值。 -->
+    <arg name="bbox_min_major_px" value="$(arg bbox_min_major_px)" /><!-- 传入边界框最小长边像素。 -->
+    <arg name="bbox_max_major_px" value="$(arg bbox_max_major_px)" /><!-- 传入边界框最大长边像素。 -->
+    <arg name="bbox_min_area_ratio" value="$(arg bbox_min_area_ratio)" /><!-- 传入边界框最小面积比例。 -->
+    <arg name="bbox_max_area_ratio" value="$(arg bbox_max_area_ratio)" /><!-- 传入边界框最大面积比例。 -->
+    <arg name="bbox_max_aspect_ratio" value="$(arg bbox_max_aspect_ratio)" /><!-- 传入边界框最大长宽比。 -->
+  </include>
+
+  <!-- ===================== 视觉穿圈控制器 =====================
+       ring_gate_controller 初始关闭，只在视觉穿圈阶段由 mission_manager 打开。 -->
+  <node pkg="ring_gate_controller" type="ring_gate_controller.py"
+        name="ring_gate_controller" output="screen">
+    <param name="enabled" value="false" /><!-- 初始关闭；mission_manager 进入穿圈阶段后置为 true。 -->
+    <param name="auto_offboard" value="false" /><!-- 不由穿圈控制器切 OFFBOARD，避免和总控抢飞控模式。 -->
+    <param name="auto_arm" value="false" /><!-- 不由穿圈控制器解锁，解锁由 mission_manager 统一负责。 -->
+    <param name="gate_topic" value="/ring_gate_detector/target" /><!-- 圆环检测结果话题。 -->
+    <param name="min_confidence" value="0.35" /><!-- 控制器接受检测结果的最低置信度。 -->
+    <param name="stable_frames" value="5" /><!-- 控制器认为检测稳定所需的连续帧数。 -->
+    <param name="align_pixel_tolerance_u" value="20" /><!-- 水平方向圆心允许误差，单位像素；越小越准但更难进入直线穿越。 -->
+    <param name="align_pixel_tolerance_v" value="20" /><!-- 垂直方向圆心允许误差，单位像素；越小越准但更难进入直线穿越。 -->
+    <param name="pass_trigger_distance" value="$(arg pass_trigger_distance)" /><!-- 切入直线穿越的距离阈值。 -->
+    <param name="min_valid_distance" value="0.2" /><!-- 有效距离下限，过滤 0 或异常近的估距。 -->
+    <param name="pass_duration" value="$(arg pass_duration)" /><!-- 直线穿越持续时间。 -->
+    <param name="pass_speed" value="$(arg pass_speed)" /><!-- 直线穿越前飞速度。 -->
+    <param name="max_approach_speed" value="0.25" /><!-- 对准阶段最大前进速度。 -->
+    <param name="max_lateral_speed" value="0.1" /><!-- 对准阶段最大左右修正速度。 -->
+    <param name="max_vertical_speed" value="0.1" /><!-- 对准阶段最大上下修正速度。 -->
+    <param name="lateral_sign" value="$(arg lateral_sign)" /><!-- 左右控制方向符号。 -->
+    <param name="vertical_sign" value="$(arg vertical_sign)" /><!-- 上下控制方向符号。 -->
+    <param name="forward_sign" value="$(arg forward_sign)" /><!-- 前进控制方向符号。 -->
+  </node>
+
+  <!-- ===================== 高层任务总控 =====================
+       mission_manager 是唯一高层状态机，负责 OFFBOARD、解锁、起飞、子模块使能、穿圈后降落。 -->
+  <node pkg="ring_gate_controller" type="mission_manager.py"
+        name="mission_manager" output="screen" required="true">
+    <param name="target_altitude" value="$(arg target_altitude)" /><!-- 总控起飞和巡航目标高度。 -->
+    <param name="takeoff_delay" value="$(arg takeoff_delay)" /><!-- 起飞前等待时间。 -->
+    <param name="takeoff_timeout" value="$(arg takeoff_timeout)" /><!-- 起飞超时时间。 -->
+    <param name="safe_timeout" value="$(arg safe_timeout)" /><!-- 避障巡航阶段超时时间。 -->
+    <param name="ring_timeout" value="$(arg ring_timeout)" /><!-- 视觉穿圈阶段超时时间。 -->
+    <param name="setpoint_timeout" value="$(arg setpoint_timeout)" /><!-- 设定点空窗超时时间。 -->
+    <param name="use_safe_avoidance" value="$(arg use_safe_avoidance)" /><!-- 是否启用避障巡航子模块。 -->
+    <param name="safe_enabled_param" value="/safe_landing_node/enabled" /><!-- safe_landing 子模块使能参数名。 -->
+    <param name="safe_done_topic" value="/safe_landing_node/done" /><!-- safe_landing 子模块完成话题。 -->
+    <param name="safe_failed_topic" value="/safe_landing_node/failed" /><!-- safe_landing 子模块失败话题。 -->
+
+    <param name="use_align_point" value="$(arg use_align_point)" /><!-- 是否启用穿圈前对齐点。 -->
+    <param name="align_point_valid" value="$(arg align_point_valid)" /><!-- 对齐点是否已测量并确认有效。 -->
+    <param name="align_mode" value="$(arg align_mode)" /><!-- 对齐点坐标模式：相对模式或绝对模式。 -->
+    <param name="align_x" value="$(arg align_x)" /><!-- 绝对模式对齐点 x。 -->
+    <param name="align_y" value="$(arg align_y)" /><!-- 绝对模式对齐点 y。 -->
+    <param name="align_z" value="$(arg align_z)" /><!-- 绝对模式对齐点 z。 -->
+    <param name="align_quat_z" value="$(arg align_quat_z)" /><!-- 绝对模式对齐点四元数 z。 -->
+    <param name="align_quat_w" value="$(arg align_quat_w)" /><!-- 绝对模式对齐点四元数 w。 -->
+    <param name="align_dx" value="$(arg align_dx)" /><!-- 相对模式对齐点前后偏移。 -->
+    <param name="align_dy" value="$(arg align_dy)" /><!-- 相对模式对齐点左右偏移。 -->
+    <param name="align_dz" value="$(arg align_dz)" /><!-- 相对模式对齐点高度偏移。 -->
+    <param name="align_dyaw_deg" value="$(arg align_dyaw_deg)" /><!-- 相对模式对齐点偏航角偏移，单位度。 -->
+    <param name="align_pos_tol" value="$(arg align_pos_tol)" /><!-- 前往对齐点的位置容差。 -->
+    <param name="align_yaw_tol_deg" value="$(arg align_yaw_tol_deg)" /><!-- 前往对齐点的偏航角容差。 -->
+    <param name="align_settle" value="$(arg align_settle)" /><!-- 对齐点到达后的稳定等待时间。 -->
+    <param name="align_timeout" value="$(arg align_timeout)" /><!-- 前往对齐点的超时时间。 -->
+
+    <param name="auto_land" value="$(arg auto_land)" /><!-- 是否在穿圈后自动降落。 -->
+    <param name="land_point_valid" value="$(arg land_point_valid)" /><!-- 降落点是否已测量并确认有效。 -->
+    <param name="land_mode" value="$(arg land_mode)" /><!-- 降落点坐标模式：相对模式或绝对模式。 -->
+    <param name="land_x" value="$(arg land_x)" /><!-- 绝对模式降落点 x。 -->
+    <param name="land_y" value="$(arg land_y)" /><!-- 绝对模式降落点 y。 -->
+    <param name="land_z" value="$(arg land_z)" /><!-- 绝对模式飞往降落点时保持的高度。 -->
+    <param name="land_dx" value="$(arg land_dx)" /><!-- 相对模式降落点前后偏移。 -->
+    <param name="land_dy" value="$(arg land_dy)" /><!-- 相对模式降落点左右偏移。 -->
+    <param name="land_dz" value="$(arg land_dz)" /><!-- 相对模式降落点高度偏移。 -->
+    <param name="land_pos_tol" value="$(arg land_pos_tol)" /><!-- 到达降落点的位置容差。 -->
+    <param name="land_settle" value="$(arg land_settle)" /><!-- 到达降落点后的稳定等待时间。 -->
+    <param name="land_timeout" value="$(arg land_timeout)" /><!-- 前往降落点的超时时间。 -->
+    <param name="land_on_timeout" value="$(arg land_on_timeout)" /><!-- 前往降落点超时时是否仍然切自动降落。 -->
+  </node>
+</launch>

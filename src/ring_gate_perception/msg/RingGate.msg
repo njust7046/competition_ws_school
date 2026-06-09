@@ -1,0 +1,14 @@
+std_msgs/Header header
+bool detected
+float32 confidence
+float32 center_u
+float32 center_v
+uint32 image_width
+uint32 image_height
+float32 axis_major
+float32 axis_minor
+float32 angle
+float32 distance
+geometry_msgs/Point position_camera
+int32 depth_samples
+string source
